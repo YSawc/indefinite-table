@@ -1,0 +1,31 @@
+# Write all code parts in English
+
+## Rules
+- Variable names, function names, class names, and method names must be written in English
+- Comments must be written in English only
+- Text within string literals can be in Japanese or English
+- File names and directory names must be written in English
+- Database table names and column names must be written in English
+- API endpoint names must be written in English
+
+## Examples
+```javascript
+// Good examples
+const userName = "田中太郎"; // name
+const getUserData = () => { ... };
+const userRepository = new UserRepository();
+
+// Bad examples
+const ユーザー名 = "田中太郎"; // 名前
+const ユーザーデータ取得 = () => { ... };
+const ユーザーリポジトリ = new ユーザーリポジトリ();
+```
+
+## Exceptions
+- User-facing display text (UI text, error messages, etc.)
+- Configuration file values
+- Documentation description text (README files, etc.)
+description:
+globs:
+alwaysApply: true
+---

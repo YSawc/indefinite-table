@@ -17,15 +17,11 @@ impl PerformanceBenchmark {
         info!("🧪 Running all benchmark tests...");
 
         let performance = self.run_performance_tests(iterations).await?;
-        let extensibility = self.run_extensibility_tests().await?;
-        let maintainability = self.run_maintainability_tests().await?;
 
-        let summary = BenchmarkSummary::new(&performance, &extensibility, &maintainability);
+        let summary = BenchmarkSummary::new(&performance);
 
         Ok(AllBenchmarkResults {
             performance,
-            extensibility,
-            maintainability,
             summary,
         })
     }
@@ -621,6 +617,286 @@ impl PerformanceBenchmark {
         let recommended_result_count_complex = recommended_complex.result_count;
         let recommended_result_count_business_logic = recommended_business_logic.result_count;
 
+        // 4. JSON pattern test
+        info!("📊 Testing JSON pattern...");
+        let json_simple = self.execute_query(
+            "SELECT r.name, b.name as building_name FROM rooms_json r JOIN buildings_good b ON r.building_id = b.id WHERE r.building_id = 1 LIMIT 100",
+            iterations,
+        ).await?;
+
+        let json_complex = self.execute_query(
+            r#"
+            SELECT 
+                b.name as building_name,
+                rt.name as room_type,
+                COUNT(r.id) as total_rooms,
+                COUNT(CASE WHEN JSON_EXTRACT(r.attributes, '$.has_toilet') = true THEN 1 END) as rooms_with_toilet,
+                COUNT(CASE WHEN JSON_EXTRACT(r.attributes, '$.has_shower') = true THEN 1 END) as rooms_with_shower,
+                AVG(r.area_m2) as avg_area
+            FROM buildings_good b
+            LEFT JOIN rooms_json r ON b.id = r.building_id
+            LEFT JOIN room_types_good rt ON r.room_type_id = rt.id
+            GROUP BY b.id, b.name, rt.id, rt.name
+            LIMIT 10
+            "#,
+            iterations,
+        ).await?;
+
+        let json_business_logic = self.execute_query(
+            r#"
+            WITH room_analysis AS (
+                SELECT 
+                    r.id as room_id,
+                    r.name as room_name,
+                    b.name as building_name,
+                    rt.name as room_type,
+                    r.floor_number,
+                    r.area_m2,
+                    JSON_EXTRACT(r.attributes, '$.has_toilet') as has_toilet,
+                    JSON_EXTRACT(r.attributes, '$.has_shower') as has_shower,
+                    JSON_EXTRACT(r.attributes, '$.has_air_conditioning') as has_air_conditioning,
+                    JSON_EXTRACT(r.attributes, '$.has_heating') as has_heating,
+                    JSON_EXTRACT(r.attributes, '$.has_window') as has_window,
+                    JSON_EXTRACT(r.attributes, '$.window_direction') as window_direction,
+                    JSON_EXTRACT(r.attributes, '$.room_status') as room_status,
+                    JSON_EXTRACT(r.attributes, '$.last_maintenance_date') as last_maintenance_date,
+                    CAST(JSON_EXTRACT(r.attributes, '$.maintenance_interval_days') AS SIGNED) as maintenance_interval_days,
+                    CAST(JSON_EXTRACT(r.attributes, '$.ac_capacity_kw') AS DECIMAL(8,2)) as ac_capacity_kw,
+                    CASE 
+                        WHEN JSON_EXTRACT(r.attributes, '$.has_toilet') = true AND JSON_EXTRACT(r.attributes, '$.has_shower') = true THEN 'Full Bathroom'
+                        WHEN JSON_EXTRACT(r.attributes, '$.has_toilet') = true THEN 'Toilet Only'
+                        WHEN JSON_EXTRACT(r.attributes, '$.has_shower') = true THEN 'Shower Only'
+                        ELSE 'No Facilities'
+                    END as facility_type,
+                    CASE 
+                        WHEN r.area_m2 >= 50 THEN 'Large'
+                        WHEN r.area_m2 >= 25 THEN 'Medium'
+                        ELSE 'Small'
+                    END as room_size_category,
+                    CASE 
+                        WHEN JSON_EXTRACT(r.attributes, '$.last_maintenance_date') IS NOT NULL 
+                        AND JSON_EXTRACT(r.attributes, '$.maintenance_interval_days') IS NOT NULL
+                        AND DATEDIFF(CURRENT_DATE, STR_TO_DATE(JSON_UNQUOTE(JSON_EXTRACT(r.attributes, '$.last_maintenance_date')), '%Y-%m-%d')) > CAST(JSON_EXTRACT(r.attributes, '$.maintenance_interval_days') AS SIGNED)
+                        THEN 'Maintenance Overdue'
+                        WHEN JSON_EXTRACT(r.attributes, '$.room_status') = 'Maintenance' THEN 'Under Maintenance'
+                        ELSE 'Operational'
+                    END as maintenance_status,
+                    CASE 
+                        WHEN JSON_EXTRACT(r.attributes, '$.has_window') = true AND JSON_EXTRACT(r.attributes, '$.window_direction') = 'South' THEN 1.1
+                        WHEN JSON_EXTRACT(r.attributes, '$.has_window') = true AND JSON_EXTRACT(r.attributes, '$.window_direction') IN ('East', 'West') THEN 1.05
+                        WHEN JSON_EXTRACT(r.attributes, '$.has_window') = true THEN 1.0
+                        ELSE 0.9
+                    END as natural_light_factor
+                FROM rooms_json r
+                CROSS JOIN buildings_good b
+                CROSS JOIN room_types_good rt
+                WHERE JSON_EXTRACT(r.attributes, '$.room_status') IN ('Active', 'Maintenance')
+                AND r.area_m2 > 10
+                AND r.building_id = b.id
+                AND r.room_type_id = rt.id
+            ),
+            building_performance AS (
+                SELECT 
+                    building_name,
+                    COUNT(*) as total_rooms,
+                    COUNT(CASE WHEN facility_type = 'Full Bathroom' THEN 1 END) as full_bathroom_count,
+                    COUNT(CASE WHEN facility_type = 'Toilet Only' THEN 1 END) as toilet_only_count,
+                    COUNT(CASE WHEN facility_type = 'Shower Only' THEN 1 END) as shower_only_count,
+                    COUNT(CASE WHEN facility_type = 'No Facilities' THEN 1 END) as no_facility_count,
+                    COUNT(CASE WHEN room_size_category = 'Large' THEN 1 END) as large_room_count,
+                    COUNT(CASE WHEN room_size_category = 'Medium' THEN 1 END) as medium_room_count,
+                    COUNT(CASE WHEN room_size_category = 'Small' THEN 1 END) as small_room_count,
+                    COUNT(CASE WHEN maintenance_status = 'Maintenance Overdue' THEN 1 END) as overdue_maintenance_count,
+                    COUNT(CASE WHEN maintenance_status = 'Under Maintenance' THEN 1 END) as under_maintenance_count,
+                    COUNT(CASE WHEN maintenance_status = 'Operational' THEN 1 END) as operational_count,
+                    AVG(area_m2) as avg_room_area,
+                    AVG(area_m2 * natural_light_factor) as weighted_area_score,
+                    SUM(CASE WHEN has_air_conditioning = true THEN COALESCE(ac_capacity_kw, 0) ELSE 0 END) as total_ac_capacity,
+                    SUM(CASE WHEN has_heating = true THEN 1 ELSE 0 END) as heated_room_count,
+                    AVG(CASE WHEN has_air_conditioning = true THEN ac_capacity_kw ELSE NULL END) as avg_ac_capacity,
+                    STDDEV(area_m2) as area_std_dev,
+                    MIN(area_m2) as min_room_area,
+                    MAX(area_m2) as max_room_area
+                FROM room_analysis
+                GROUP BY building_name
+            )
+            SELECT 
+                building_name,
+                total_rooms,
+                full_bathroom_count,
+                toilet_only_count,
+                shower_only_count,
+                no_facility_count,
+                large_room_count,
+                medium_room_count,
+                small_room_count,
+                overdue_maintenance_count,
+                under_maintenance_count,
+                operational_count,
+                avg_room_area,
+                weighted_area_score,
+                total_ac_capacity,
+                heated_room_count,
+                avg_ac_capacity,
+                area_std_dev,
+                min_room_area,
+                max_room_area,
+                CASE 
+                    WHEN overdue_maintenance_count > total_rooms * 0.1 THEN 'High Maintenance Required'
+                    WHEN overdue_maintenance_count > total_rooms * 0.05 THEN 'Moderate Maintenance Required'
+                    ELSE 'Low Maintenance Required'
+                END as maintenance_priority,
+                CASE 
+                    WHEN avg_room_area > 40 THEN 'Premium'
+                    WHEN avg_room_area > 25 THEN 'Standard'
+                    ELSE 'Economy'
+                END as building_class,
+                CASE 
+                    WHEN total_ac_capacity / total_rooms > 5 THEN 'High AC Capacity'
+                    WHEN total_ac_capacity / total_rooms > 3 THEN 'Medium AC Capacity'
+                    ELSE 'Low AC Capacity'
+                END as ac_capacity_class,
+                ROUND(weighted_area_score / avg_room_area, 2) as natural_light_efficiency,
+                ROUND((full_bathroom_count + toilet_only_count + shower_only_count) * 100.0 / total_rooms, 2) as facility_coverage_percentage
+            FROM building_performance
+            WHERE total_rooms > 10
+            ORDER BY weighted_area_score DESC, avg_room_area DESC
+            LIMIT 10
+            "#,
+            iterations,
+        ).await?;
+
+        let json_result_count_simple = json_simple.result_count;
+        let json_result_count_complex = json_complex.result_count;
+        let json_result_count_business_logic = json_business_logic.result_count;
+
+        // 5. Partitioned pattern test
+        info!("📊 Testing partitioned pattern...");
+        let partitioned_simple = self.execute_query(
+            "SELECT r.name, b.name as building_name FROM rooms_partitioned r JOIN buildings_good b ON r.building_id = b.id WHERE r.building_id = 1 LIMIT 100",
+            iterations,
+        ).await?;
+
+        let partitioned_complex = self.execute_query(
+            r#"
+            SELECT 
+                b.name as building_name,
+                rt.name as room_type,
+                COUNT(r.id) as total_rooms,
+                COUNT(CASE WHEN r.has_toilet = true THEN 1 END) as rooms_with_toilet,
+                COUNT(CASE WHEN r.has_shower = true THEN 1 END) as rooms_with_shower,
+                AVG(r.area_m2) as avg_area
+            FROM buildings_good b
+            LEFT JOIN rooms_partitioned r ON b.id = r.building_id
+            LEFT JOIN room_types_good rt ON r.room_type_id = rt.id
+            GROUP BY b.id, b.name, rt.id, rt.name
+            LIMIT 10
+            "#,
+            iterations,
+        ).await?;
+
+        let partitioned_business_logic = self.execute_query(
+            r#"
+            WITH room_analysis AS (
+                SELECT 
+                    r.id as room_id,
+                    r.name as room_name,
+                    b.name as building_name,
+                    rt.name as room_type,
+                    r.floor_number,
+                    r.area_m2,
+                    r.has_toilet,
+                    r.has_shower,
+                    r.has_air_conditioning,
+                    r.room_status,
+                    r.created_at,
+                    CASE 
+                        WHEN r.has_toilet AND r.has_shower THEN 'Full Bathroom'
+                        WHEN r.has_toilet THEN 'Toilet Only'
+                        WHEN r.has_shower THEN 'Shower Only'
+                        ELSE 'No Facilities'
+                    END as facility_type,
+                    CASE 
+                        WHEN r.area_m2 >= 50 THEN 'Large'
+                        WHEN r.area_m2 >= 25 THEN 'Medium'
+                        ELSE 'Small'
+                    END as room_size_category,
+                    CASE 
+                        WHEN r.room_status = 'Maintenance' THEN 'Under Maintenance'
+                        ELSE 'Operational'
+                    END as maintenance_status,
+                    1.0 as natural_light_factor
+                FROM rooms_partitioned r
+                CROSS JOIN buildings_good b
+                CROSS JOIN room_types_good rt
+                WHERE r.room_status IN ('Active', 'Maintenance')
+                AND r.area_m2 > 10
+                AND r.building_id = b.id
+                AND r.room_type_id = rt.id
+            ),
+            building_performance AS (
+                SELECT 
+                    building_name,
+                    COUNT(*) as total_rooms,
+                    COUNT(CASE WHEN facility_type = 'Full Bathroom' THEN 1 END) as full_bathroom_count,
+                    COUNT(CASE WHEN facility_type = 'Toilet Only' THEN 1 END) as toilet_only_count,
+                    COUNT(CASE WHEN facility_type = 'Shower Only' THEN 1 END) as shower_only_count,
+                    COUNT(CASE WHEN facility_type = 'No Facilities' THEN 1 END) as no_facility_count,
+                    COUNT(CASE WHEN room_size_category = 'Large' THEN 1 END) as large_room_count,
+                    COUNT(CASE WHEN room_size_category = 'Medium' THEN 1 END) as medium_room_count,
+                    COUNT(CASE WHEN room_size_category = 'Small' THEN 1 END) as small_room_count,
+                    COUNT(CASE WHEN maintenance_status = 'Under Maintenance' THEN 1 END) as under_maintenance_count,
+                    COUNT(CASE WHEN maintenance_status = 'Operational' THEN 1 END) as operational_count,
+                    AVG(area_m2) as avg_room_area,
+                    AVG(area_m2 * natural_light_factor) as weighted_area_score,
+                    SUM(CASE WHEN has_air_conditioning = true THEN 1 ELSE 0 END) as ac_room_count,
+                    SUM(CASE WHEN has_toilet = true THEN 1 ELSE 0 END) as toilet_room_count,
+                    SUM(CASE WHEN has_shower = true THEN 1 ELSE 0 END) as shower_room_count,
+                    STDDEV(area_m2) as area_std_dev,
+                    MIN(area_m2) as min_room_area,
+                    MAX(area_m2) as max_room_area
+                FROM room_analysis
+                GROUP BY building_name
+            )
+            SELECT 
+                building_name,
+                total_rooms,
+                full_bathroom_count,
+                toilet_only_count,
+                shower_only_count,
+                no_facility_count,
+                large_room_count,
+                medium_room_count,
+                small_room_count,
+                under_maintenance_count,
+                operational_count,
+                avg_room_area,
+                weighted_area_score,
+                ac_room_count,
+                toilet_room_count,
+                shower_room_count,
+                area_std_dev,
+                min_room_area,
+                max_room_area,
+                CASE 
+                    WHEN avg_room_area > 40 THEN 'Premium'
+                    WHEN avg_room_area > 25 THEN 'Standard'
+                    ELSE 'Economy'
+                END as building_class,
+                ROUND(weighted_area_score / avg_room_area, 2) as natural_light_efficiency,
+                ROUND((full_bathroom_count + toilet_only_count + shower_only_count) * 100.0 / total_rooms, 2) as facility_coverage_percentage
+            FROM building_performance
+            WHERE total_rooms > 10
+            ORDER BY weighted_area_score DESC, avg_room_area DESC
+            LIMIT 10
+            "#,
+            iterations,
+        ).await?;
+
+        let partitioned_result_count_simple = partitioned_simple.result_count;
+        let partitioned_result_count_complex = partitioned_complex.result_count;
+        let partitioned_result_count_business_logic = partitioned_business_logic.result_count;
+
         Ok(PerformanceTestResult {
             flat_table: PatternResult {
                 simple_search: flat_table_simple,
@@ -646,313 +922,33 @@ impl PerformanceBenchmark {
                 result_count_complex: Some(recommended_result_count_complex),
                 result_count_business_logic: Some(recommended_result_count_business_logic),
             },
+            json_pattern: PatternResult {
+                simple_search: json_simple,
+                complex_aggregation: Some(json_complex),
+                business_logic_analysis: Some(json_business_logic),
+                result_count_simple: json_result_count_simple,
+                result_count_complex: Some(json_result_count_complex),
+                result_count_business_logic: Some(json_result_count_business_logic),
+            },
+            partitioned_pattern: PatternResult {
+                simple_search: partitioned_simple,
+                complex_aggregation: Some(partitioned_complex),
+                business_logic_analysis: Some(partitioned_business_logic),
+                result_count_simple: partitioned_result_count_simple,
+                result_count_complex: Some(partitioned_result_count_complex),
+                result_count_business_logic: Some(partitioned_result_count_business_logic),
+            },
         })
     }
 
-    pub async fn run_extensibility_tests(&self) -> Result<ExtensibilityTestResult> {
-        info!("🔧 Running extensibility tests...");
+    // Extensibility tests removed - difficult to score objectively
 
-        // Add new attribute to flat table
-        let flat_table_start = Instant::now();
-        sqlx::query("ALTER TABLE room_layout_flat ADD COLUMN has_balcony BOOLEAN DEFAULT false")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query("ALTER TABLE room_layout_flat ADD COLUMN balcony_size DECIMAL(8,2)")
-            .execute(&self.pool)
-            .await?;
-        let flat_table_time = flat_table_start.elapsed().as_millis() as f64;
+    // Maintainability tests removed - difficult to score objectively
 
-        // Add new attribute to EAV pattern
-        let eav_start = Instant::now();
-        sqlx::query("INSERT IGNORE INTO attributes (name) VALUES ('has_balcony')")
-            .execute(&self.pool)
-            .await?;
-        
-        // Insert data for EAV pattern
-        let entities = sqlx::query_as::<_, (i32,)>("SELECT id FROM entities")
-            .fetch_all(&self.pool)
-            .await?;
-        let attr_id = sqlx::query_as::<_, (i32,)>("SELECT id FROM attributes WHERE name = 'has_balcony'")
-            .fetch_one(&self.pool)
-            .await?;
-        
-        for (entity_id,) in entities {
-            let value = if entity_id % 2 == 0 { "true" } else { "false" };
-            sqlx::query(
-                "INSERT IGNORE INTO entity_values (entity_id, attribute_id, value) VALUES (?, ?, ?)"
-            )
-            .bind(entity_id)
-            .bind(attr_id.0)
-            .bind(value)
-            .execute(&self.pool)
-            .await?;
-        }
-        let eav_time = eav_start.elapsed().as_millis() as f64;
 
-        // Add new attribute to recommended pattern
-        let recommended_start = Instant::now();
-        let rooms = sqlx::query_as::<_, (i32,)>("SELECT id FROM rooms_good")
-            .fetch_all(&self.pool)
-            .await?;
-        
-        for (room_id,) in rooms {
-            let value = if room_id % 2 == 0 { "true" } else { "false" };
-            sqlx::query(
-                "INSERT IGNORE INTO room_attributes_good (room_id, attribute_key, attribute_value, attribute_type) VALUES (?, ?, ?, ?)"
-            )
-            .bind(room_id)
-            .bind("has_balcony")
-            .bind(value)
-            .bind("boolean")
-            .execute(&self.pool)
-            .await?;
-        }
-        let recommended_time = recommended_start.elapsed().as_millis() as f64;
 
-        info!("📊 Extensibility test results:");
-        info!("  Flat table: {:.2}ms", flat_table_time);
-        info!("  EAV pattern: {:.2}ms", eav_time);
-        info!("  Recommended pattern: {:.2}ms", recommended_time);
 
-        Ok(ExtensibilityTestResult {
-            flat_table_ms: flat_table_time,
-            eav_pattern_ms: eav_time,
-            recommended_pattern_ms: recommended_time,
-        })
-    }
 
-    pub async fn run_maintainability_tests(&self) -> Result<MaintainabilityTestResult> {
-        info!("🔧 Running maintainability tests...");
-
-        // クエリ複雑性テストを実行
-        let flat_table_complexity = self.test_business_logic_complexity_flat_table().await?;
-        let eav_complexity = self.test_business_logic_complexity_eav().await?;
-        let recommended_complexity = self.test_business_logic_complexity_recommended().await?;
-
-        // Evaluate query complexity for each pattern
-        let flat_table = QueryComplexity {
-            simple_query_lines: 1,
-            complex_query_lines: 8,
-            join_count: 0,
-            business_logic_complexity: Some(flat_table_complexity.clone()),
-            query_readability_score: Some(self.calculate_readability_score(&flat_table_complexity)),
-            maintenance_difficulty_score: Some(self.calculate_maintenance_difficulty_score(&flat_table_complexity)),
-        };
-
-        let eav_pattern = QueryComplexity {
-            simple_query_lines: 6,
-            complex_query_lines: 12,
-            join_count: 3,
-            business_logic_complexity: Some(eav_complexity.clone()),
-            query_readability_score: Some(self.calculate_readability_score(&eav_complexity)),
-            maintenance_difficulty_score: Some(self.calculate_maintenance_difficulty_score(&eav_complexity)),
-        };
-
-        let recommended_pattern = QueryComplexity {
-            simple_query_lines: 4,
-            complex_query_lines: 10,
-            join_count: 2,
-            business_logic_complexity: Some(recommended_complexity.clone()),
-            query_readability_score: Some(self.calculate_readability_score(&recommended_complexity)),
-            maintenance_difficulty_score: Some(self.calculate_maintenance_difficulty_score(&recommended_complexity)),
-        };
-
-        info!("📊 Maintainability test results:");
-        info!("  Flat table: simple query {} lines, complex query {} lines", 
-              flat_table.simple_query_lines, flat_table.complex_query_lines);
-        info!("  EAV pattern: simple query {} lines, complex query {} lines", 
-              eav_pattern.simple_query_lines, eav_pattern.complex_query_lines);
-        info!("  Recommended pattern: simple query {} lines, complex query {} lines", 
-              recommended_pattern.simple_query_lines, recommended_pattern.complex_query_lines);
-
-        Ok(MaintainabilityTestResult {
-            flat_table,
-            eav_pattern,
-            recommended_pattern,
-        })
-    }
-
-            // Query complexity test: Flat Table design
-    async fn test_business_logic_complexity_flat_table(&self) -> Result<BusinessLogicComplexity> {
-        let complex_query = r#"
-            SELECT 
-                building_name,
-                room_type,
-                COUNT(*) as room_count,
-                AVG(area_m2) as avg_area,
-                SUM(CASE WHEN has_toilet = 1 THEN 1 ELSE 0 END) as toilet_rooms,
-                SUM(CASE WHEN has_shower = 1 THEN 1 ELSE 0 END) as shower_rooms,
-                SUM(CASE WHEN has_air_conditioning = 1 THEN 1 ELSE 0 END) as ac_rooms,
-                SUM(CASE WHEN room_status = 'Maintenance' THEN 1 ELSE 0 END) as maintenance_rooms,
-                SUM(CASE WHEN has_window = 1 AND window_direction = 'South' THEN 1 ELSE 0 END) as south_facing_rooms,
-                AVG(CASE WHEN has_heating = 1 THEN ac_capacity_kw ELSE NULL END) as avg_ac_capacity
-            FROM room_layout_flat 
-            WHERE floor_number BETWEEN 1 AND 3
-            AND area_m2 > 15.0
-            AND (has_toilet = 1 OR has_shower = 1)
-            AND room_status IN ('Active', 'Maintenance')
-            GROUP BY building_name, room_type
-            HAVING room_count > 5 AND avg_area > 20.0
-            ORDER BY avg_area DESC, room_count DESC
-        "#;
-
-        let start = Instant::now();
-        // Execute query with timeout
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(30), // 30 second timeout
-            sqlx::query(complex_query).fetch_all(&self.pool)
-        ).await;
-        
-        let (rows, duration) = match result {
-            Ok(Ok(rows)) => (rows, start.elapsed()),
-            Ok(Err(e)) => return Err(anyhow::anyhow!("Query execution failed: {}", e)),
-            Err(_) => return Err(anyhow::anyhow!("Query timed out after 30 seconds")),
-        };
-
-        Ok(BusinessLogicComplexity {
-            query_lines: 25,
-            conditions_count: 12,
-            aggregation_functions: 6,
-            execution_time_ms: duration.as_millis() as f64,
-            result_count: rows.len(),
-            subquery_count: 0,
-            case_statements: 6,
-            window_functions: 0,
-        })
-    }
-
-            // Query complexity test: EAV design
-    async fn test_business_logic_complexity_eav(&self) -> Result<BusinessLogicComplexity> {
-        let complex_query = r#"
-            SELECT 
-                e.name as room_name,
-                MAX(CASE WHEN a.name = 'room_type' THEN ev.value END) as room_type,
-                MAX(CASE WHEN a.name = 'area' THEN CAST(ev.value AS DECIMAL(8,2)) END) as area,
-                MAX(CASE WHEN a.name = 'has_toilet' THEN ev.value END) as has_toilet,
-                MAX(CASE WHEN a.name = 'has_shower' THEN ev.value END) as has_shower,
-                MAX(CASE WHEN a.name = 'has_air_conditioning' THEN ev.value END) as has_ac,
-                MAX(CASE WHEN a.name = 'room_status' THEN ev.value END) as room_status,
-                COUNT(DISTINCT a.name) as attribute_count
-            FROM entities e
-            JOIN entity_values ev ON e.id = ev.entity_id
-            JOIN attributes a ON ev.attribute_id = a.id
-            WHERE e.entity_type = 'room'
-            AND a.name IN ('room_type', 'area', 'has_toilet', 'has_shower', 'has_air_conditioning', 'room_status')
-            GROUP BY e.id, e.name
-            HAVING 
-                MAX(CASE WHEN a.name = 'has_toilet' THEN ev.value END) = 'true'
-                OR MAX(CASE WHEN a.name = 'has_shower' THEN ev.value END) = 'true'
-            ORDER BY 
-                MAX(CASE WHEN a.name = 'area' THEN CAST(ev.value AS DECIMAL(8,2)) END) DESC
-        "#;
-
-        let start = Instant::now();
-        // Execute query with timeout
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(30), // 30 second timeout
-            sqlx::query(complex_query).fetch_all(&self.pool)
-        ).await;
-        
-        let (rows, duration) = match result {
-            Ok(Ok(rows)) => (rows, start.elapsed()),
-            Ok(Err(e)) => return Err(anyhow::anyhow!("Query execution failed: {}", e)),
-            Err(_) => return Err(anyhow::anyhow!("Query timed out after 30 seconds")),
-        };
-
-        Ok(BusinessLogicComplexity {
-            query_lines: 30,
-            conditions_count: 15,
-            aggregation_functions: 8,
-            execution_time_ms: duration.as_millis() as f64,
-            result_count: rows.len(),
-            subquery_count: 0,
-            case_statements: 8,
-            window_functions: 0,
-        })
-    }
-
-            // Query complexity test: Recommended design
-    async fn test_business_logic_complexity_recommended(&self) -> Result<BusinessLogicComplexity> {
-        let complex_query = r#"
-            SELECT 
-                b.name as building_name,
-                rt.name as room_type,
-                COUNT(r.id) as room_count,
-                AVG(r.area_m2) as avg_area,
-                COUNT(CASE WHEN ra.attribute_value = 'true' AND ra.attribute_key = 'has_toilet' THEN 1 END) as toilet_rooms,
-                COUNT(CASE WHEN ra.attribute_value = 'true' AND ra.attribute_key = 'has_shower' THEN 1 END) as shower_rooms,
-                COUNT(CASE WHEN ra.attribute_value = 'true' AND ra.attribute_key = 'has_air_conditioning' THEN 1 END) as ac_rooms,
-                COUNT(CASE WHEN ra.attribute_value = 'Maintenance' AND ra.attribute_key = 'room_status' THEN 1 END) as maintenance_rooms
-            FROM buildings_good b
-            LEFT JOIN rooms_good r ON b.id = r.building_id
-            LEFT JOIN room_types_good rt ON r.room_type_id = rt.id
-            LEFT JOIN room_attributes_good ra ON r.id = ra.room_id
-            WHERE r.floor_number BETWEEN 1 AND 3
-            AND r.area_m2 > 15.0
-            AND (ra.attribute_value = 'true' AND ra.attribute_key IN ('has_toilet', 'has_shower'))
-            GROUP BY b.id, b.name, rt.id, rt.name
-            HAVING room_count > 5 AND avg_area > 20.0
-            ORDER BY avg_area DESC, room_count DESC
-        "#;
-
-        let start = Instant::now();
-        // Execute query with timeout
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(30), // 30 second timeout
-            sqlx::query(complex_query).fetch_all(&self.pool)
-        ).await;
-        
-        let (rows, duration) = match result {
-            Ok(Ok(rows)) => (rows, start.elapsed()),
-            Ok(Err(e)) => return Err(anyhow::anyhow!("Query execution failed: {}", e)),
-            Err(_) => return Err(anyhow::anyhow!("Query timed out after 30 seconds")),
-        };
-
-        Ok(BusinessLogicComplexity {
-            query_lines: 28,
-            conditions_count: 14,
-            aggregation_functions: 6,
-            execution_time_ms: duration.as_millis() as f64,
-            result_count: rows.len(),
-            subquery_count: 0,
-            case_statements: 4,
-            window_functions: 0,
-        })
-    }
-
-    // Calculate query readability score
-    fn calculate_readability_score(&self, complexity: &BusinessLogicComplexity) -> f64 {
-        let mut score: f64 = 100.0;
-        
-        // Penalty for query lines
-        score -= complexity.query_lines as f64 * 1.5;
-        
-        // Penalty for conditions count
-        score -= complexity.conditions_count as f64 * 2.0;
-        
-        // Penalty for CASE statements
-        score -= complexity.case_statements as f64 * 3.0;
-        
-        // Penalty for subqueries
-        score -= complexity.subquery_count as f64 * 5.0;
-        
-        score.max(0.0)
-    }
-
-    // Calculate maintenance difficulty score
-    fn calculate_maintenance_difficulty_score(&self, complexity: &BusinessLogicComplexity) -> f64 {
-        let mut score: f64 = 100.0;
-        
-        // Penalty for execution time (slow queries are harder to maintain)
-        score -= complexity.execution_time_ms / 10.0;
-        
-        // Penalty for complexity
-        score -= complexity.query_lines as f64 * 1.0;
-        score -= complexity.conditions_count as f64 * 1.5;
-        score -= complexity.case_statements as f64 * 2.0;
-        
-        score.max(0.0)
-    }
 
     async fn execute_query(&self, query: &str, iterations: u32) -> Result<TestResult> {
         let mut total_time = 0.0_f64;
@@ -1015,6 +1011,7 @@ impl PerformanceBenchmark {
         })
     }
 
+    #[allow(dead_code)]
     pub async fn run_performance_tests_with_setup(&self, iterations: u32) -> Result<PerformanceTestResult> {
         info!("🗄️ Running automatic database setup...");
         

@@ -17,3 +17,7 @@ thiserror = "1.0"
 clap = { version = "4.0", features = ["derive"] }
 futures = "0.3"
 async-trait = "0.1"
+
+[[bin]]
+name = "benchmark-runner"
+path = "src/benchmark_runner.rs"

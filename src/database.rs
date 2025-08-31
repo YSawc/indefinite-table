@@ -4,6 +4,7 @@ use std::time::Duration;
 use tracing::info;
 
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct DatabaseConfig {
     pub host: String,
     pub port: u16,
@@ -13,6 +14,7 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
+    #[allow(dead_code)]
     pub fn connection_string(&self) -> String {
         format!(
             "mysql://{}:{}@{}:{}/{}",
@@ -21,6 +23,7 @@ impl DatabaseConfig {
     }
 }
 
+#[allow(dead_code)]
 pub async fn create_pool(config: &DatabaseConfig) -> Result<MySqlPool> {
     let connection_string = config.connection_string();
     
@@ -50,6 +53,8 @@ pub async fn setup_database(pool: &MySqlPool) -> Result<()> {
         "DROP TABLE IF EXISTS entities",
         "DROP TABLE IF EXISTS room_attributes_good",
         "DROP TABLE IF EXISTS room_facilities_good",
+        "DROP TABLE IF EXISTS rooms_json",
+        "DROP TABLE IF EXISTS rooms_partitioned",
         "DROP TABLE IF EXISTS rooms_good",
         "DROP TABLE IF EXISTS room_types_good",
         "DROP TABLE IF EXISTS buildings_good",
@@ -242,6 +247,56 @@ pub async fn setup_database(pool: &MySqlPool) -> Result<()> {
     .execute(pool)
     .await?;
 
+    // JSON/JSONB design pattern
+    info!("Creating JSON design pattern tables...");
+    sqlx::query(
+        r#"
+        CREATE TABLE rooms_json (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            building_id INT,
+            room_type_id INT,
+            name VARCHAR(255),
+            floor_number INT,
+            area_m2 DECIMAL(8,2),
+            attributes JSON,
+            facilities JSON,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (building_id) REFERENCES buildings_good(id),
+            FOREIGN KEY (room_type_id) REFERENCES room_types_good(id)
+        )
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // Partitioned design pattern
+    info!("Creating partitioned design pattern tables...");
+    sqlx::query(
+        r#"
+        CREATE TABLE rooms_partitioned (
+            id INT AUTO_INCREMENT,
+            building_id INT,
+            room_type_id INT,
+            name VARCHAR(255),
+            floor_number INT,
+            area_m2 DECIMAL(8,2),
+            has_toilet BOOLEAN,
+            has_shower BOOLEAN,
+            has_air_conditioning BOOLEAN,
+            room_status VARCHAR(20),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id, created_at)
+        ) PARTITION BY RANGE (UNIX_TIMESTAMP(created_at)) (
+            PARTITION p2023 VALUES LESS THAN (UNIX_TIMESTAMP('2024-01-01 00:00:00')),
+            PARTITION p2024 VALUES LESS THAN (UNIX_TIMESTAMP('2025-01-01 00:00:00')),
+            PARTITION p2025 VALUES LESS THAN (UNIX_TIMESTAMP('2026-01-01 00:00:00')),
+            PARTITION p_future VALUES LESS THAN MAXVALUE
+        )
+        "#,
+    )
+    .execute(pool)
+    .await?;
+
     // Create indexes
     info!("Creating indexes...");
     
@@ -257,6 +312,11 @@ pub async fn setup_database(pool: &MySqlPool) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS idx_room_attributes_good_key ON room_attributes_good(attribute_key)",
         "CREATE INDEX IF NOT EXISTS idx_room_facilities_good_room_id ON room_facilities_good(room_id)",
         "CREATE INDEX IF NOT EXISTS idx_room_facilities_good_type ON room_facilities_good(facility_type)",
+        "CREATE INDEX IF NOT EXISTS idx_rooms_json_building_id ON rooms_json(building_id)",
+        "CREATE INDEX IF NOT EXISTS idx_rooms_json_room_type_id ON rooms_json(room_type_id)",
+        "CREATE INDEX IF NOT EXISTS idx_rooms_partitioned_building_id ON rooms_partitioned(building_id)",
+        "CREATE INDEX IF NOT EXISTS idx_rooms_partitioned_room_type_id ON rooms_partitioned(room_type_id)",
+        "CREATE INDEX IF NOT EXISTS idx_rooms_partitioned_created_at ON rooms_partitioned(created_at)",
         // GIN index removed for MariaDB compatibility
         // "CREATE INDEX IF NOT EXISTS idx_room_facilities_good_specs_gin ON room_facilities_good USING gin(specifications)",
     ];
@@ -277,6 +337,8 @@ pub async fn setup_database(pool: &MySqlPool) -> Result<()> {
     sqlx::query("DELETE FROM room_attributes_good").execute(pool).await?;
     sqlx::query("DELETE FROM room_facilities_good").execute(pool).await?;
     sqlx::query("DELETE FROM rooms_good").execute(pool).await?;
+    sqlx::query("DELETE FROM rooms_json").execute(pool).await?;
+    sqlx::query("DELETE FROM rooms_partitioned").execute(pool).await?;
     sqlx::query("DELETE FROM room_types_good").execute(pool).await?;
     sqlx::query("DELETE FROM buildings_good").execute(pool).await?;
     
@@ -461,6 +523,84 @@ pub async fn setup_database(pool: &MySqlPool) -> Result<()> {
         .bind(format!("Room {}", i))
         .bind((i % 3) + 1)
         .bind(10.0 + (i % 20) as f64)
+        .execute(pool)
+        .await?;
+    }
+
+    // JSON design pattern data
+    info!("Inserting JSON design pattern data...");
+    for i in 1..=100000 {
+        let attributes = serde_json::json!({
+            "has_toilet": i % 2 == 0,
+            "has_shower": i % 3 == 0,
+            "has_air_conditioning": i % 4 == 0,
+            "has_heating": i % 3 == 0,
+            "has_window": i % 2 == 0,
+            "window_direction": match i % 4 { 0 => "North", 1 => "South", 2 => "East", _ => "West" },
+            "room_status": if i % 10 == 0 { "Maintenance" } else { "Active" },
+            "last_maintenance_date": format!("2024-{:02}-{:02}", (i % 12) + 1, (i % 28) + 1),
+            "maintenance_interval_days": 30 + (i % 60),
+            "ac_capacity_kw": if i % 4 == 0 { serde_json::Value::Number(serde_json::Number::from_f64(2.5 + (i % 5) as f64 * 0.5).unwrap()) } else { serde_json::Value::Null }
+        });
+
+        let facilities = serde_json::json!({
+            "toilet": if i % 2 == 0 {
+                serde_json::json!({
+                    "brand": "TOTO",
+                    "model": "CS354B",
+                    "position": {"x": 0.5, "y": 0.3}
+                })
+            } else { serde_json::Value::Null },
+            "shower": if i % 3 == 0 {
+                serde_json::json!({
+                    "brand": "Panasonic",
+                    "position": {"x": 1.2, "y": 0.8}
+                })
+            } else { serde_json::Value::Null },
+            "sink": if i % 2 == 1 {
+                serde_json::json!({
+                    "brand": "LIXIL",
+                    "position": {"x": 0.8, "y": 0.6}
+                })
+            } else { serde_json::Value::Null }
+        });
+
+        sqlx::query(
+            "INSERT IGNORE INTO rooms_json (building_id, room_type_id, name, floor_number, area_m2, attributes, facilities) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+        .bind((i % 100) + 1)
+        .bind((i % 4) + 1)
+        .bind(format!("Room {}", i))
+        .bind((i % 3) + 1)
+        .bind(10.0 + (i % 20) as f64)
+        .bind(serde_json::to_string(&attributes).unwrap())
+        .bind(serde_json::to_string(&facilities).unwrap())
+        .execute(pool)
+        .await?;
+    }
+
+    // Partitioned design pattern data
+    info!("Inserting partitioned design pattern data...");
+    for i in 1..=100000 {
+        let created_at = match i % 3 {
+            0 => "2023-06-15 10:00:00",
+            1 => "2024-06-15 10:00:00",
+            _ => "2025-06-15 10:00:00",
+        };
+
+        sqlx::query(
+            "INSERT IGNORE INTO rooms_partitioned (building_id, room_type_id, name, floor_number, area_m2, has_toilet, has_shower, has_air_conditioning, room_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        .bind((i % 100) + 1)
+        .bind((i % 4) + 1)
+        .bind(format!("Room {}", i))
+        .bind((i % 3) + 1)
+        .bind(10.0 + (i % 20) as f64)
+        .bind(i % 2 == 0)
+        .bind(i % 3 == 0)
+        .bind(i % 4 == 0)
+        .bind(if i % 10 == 0 { "Maintenance" } else { "Active" })
+        .bind(created_at)
         .execute(pool)
         .await?;
     }

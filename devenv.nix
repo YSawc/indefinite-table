@@ -9,16 +9,20 @@
     pkgs.darwin.apple_sdk.frameworks.Security
     pkgs.darwin.apple_sdk.frameworks.CoreFoundation
     pkgs.darwin.apple_sdk.frameworks.SystemConfiguration
+    pkgs.mariadb
   ];
 
+  # MariaDB service
   services.mysql = {
     enable = true;
     package = pkgs.mariadb;
+    
     initialDatabases = [
       {
         name = "structure_comparison";
       }
     ];
+    
     ensureUsers = [
       {
         name = "dev";
@@ -27,27 +31,12 @@
           "*.*" = "ALL PRIVILEGES";
         };
       }
-      {
-        name = "dev";
-        password = "dev";
-        ensurePermissions = {
-          "structure_comparison.*" = "ALL PRIVILEGES";
-        };
-      }
     ];
-    settings = {
-      mysqld = {
-        # Basic settings for development
-        bind-address = "127.0.0.1";
-        port = 3306;
-        # Disable some features for faster startup
-        skip-name-resolve = true;
-        # Reduce memory usage
-        innodb_buffer_pool_size = "128M";
-        max_connections = 50;
-        # Authentication settings
-        default_authentication_plugin = "mysql_native_password";
-      };
+    
+    settings.mysqld = {
+      port = 3306;
+      bind-address = "127.0.0.1";
+      default_authentication_plugin = "mysql_native_password";
     };
   };
 

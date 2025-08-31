@@ -8,7 +8,7 @@ A Rust project for comparing and measuring the performance and maintainability o
 - **Asynchronous**: Efficient asynchronous processing
 - **Type Safe**: Safety through Rust's type system
 - **RESTful API**: Test execution via HTTP endpoints
-- **Detailed Measurement**: Comprehensive evaluation of execution time, extensibility, and maintainability
+- **Detailed Measurement**: Comprehensive evaluation of execution time and performance
 - **Complex Business Logic**: Real-world business logic simulation with multi-stage analysis
 - **Auto Setup**: Automatic database setup and data generation
 - **devenv Support**: Development environment using MariaDB/MySQL
@@ -25,10 +25,20 @@ A Rust project for comparing and measuring the performance and maintainability o
 - Complex queries required
 - Poor performance
 
-### 3. Recommended Pattern (Normalized Flexible Design)
+### 3. Normalized Flexible Design
 - Appropriate normalization
 - Flexible attribute management using key-value format
 - Detailed information storage using JSON
+
+### 4. JSON Design Pattern
+- JSON-based flexible attribute storage
+- Modern database features utilization
+- Schema flexibility without table changes
+
+### 5. Partitioned Design Pattern
+- Large-scale data management
+- Time-based partitioning
+- Efficient data archiving and maintenance
 
 ## 🛠️ Setup
 
@@ -61,9 +71,24 @@ A Rust project for comparing and measuring the performance and maintainability o
 
 ## 🚀 Execution Method
 
-### 1. Start Server
+### Option 1: Single Command Execution (Recommended)
 ```bash
-# Start with default settings
+# Run all benchmarks with automatic database setup
+cargo run --release --bin benchmark-runner -- --iterations 5
+
+# Run with custom settings
+cargo run --release --bin benchmark-runner -- \
+  --db-host localhost \
+  --db-port 3306 \
+  --db-user dev \
+  --db-password dev \
+  --db-name structure_comparison \
+  --iterations 3
+```
+
+### Option 2: Server Mode (Traditional)
+```bash
+# Start server with default settings
 cargo run --release
 
 # Start with custom settings
@@ -76,9 +101,7 @@ cargo run --release -- \
   --port 3000
 ```
 
-### 2. Run Benchmark (Recommended: Auto Setup)
-
-**Option A: Automatic Setup (Recommended)**
+**Run benchmarks via HTTP API:**
 ```bash
 # Run all tests with automatic setup
 curl -X POST http://localhost:3000/benchmark \
@@ -99,27 +122,9 @@ curl -X POST http://localhost:3000/benchmark/performance \
   }'
 ```
 
-**Option B: Manual Setup (Traditional)**
-```bash
-# First, setup database
-curl -X POST http://localhost:3000/setup
 
-# Then run benchmark
-curl -X POST http://localhost:3000/benchmark \
-  -H "Content-Type: application/json" \
-  -d '{"test_type": "all", "iterations": 5}'
-```
 
-### 3. Individual Test Endpoints
-```bash
-# Extensibility tests only
-curl -X POST http://localhost:3000/benchmark/extensibility
-
-# Maintainability tests only
-curl -X POST http://localhost:3000/benchmark/maintainability
-```
-
-## 📡 API Endpoints
+## 📡 API Endpoints (Server Mode Only)
 
 ### GET /
 - Description: Display API overview and available endpoints
@@ -143,13 +148,7 @@ curl -X POST http://localhost:3000/benchmark/maintainability
 - Request: `{"test_type": "performance", "iterations": 10, "auto_setup": true}`
 - Response: JSON
 
-### POST /benchmark/extensibility
-- Description: Run extensibility tests
-- Response: JSON
 
-### POST /benchmark/maintainability
-- Description: Run maintainability tests
-- Response: JSON
 
 ## 📈 Measurement Items
 
@@ -164,15 +163,14 @@ curl -X POST http://localhost:3000/benchmark/maintainability
   - Building performance scoring
 - **Execution Time**: Average, minimum, and maximum execution times (milliseconds)
 
-### Extensibility Tests
-- **New Attribute Addition**: Time to add attributes for each pattern
-- **Schema Changes**: Necessity of table structure changes
-- **Data Volume**: Processing 100,000 records for fair comparison
+### Available Design Patterns
+1. **Flat Table Design**: Single table with all attributes
+2. **EAV Pattern**: Entity-Attribute-Value design
+3. **Normalized Flexible Design**: Normalized tables with key-value attributes
+4. **JSON Design**: JSON-based flexible attribute storage
+5. **Partitioned Design**: Time-based partitioned tables
 
-### Maintainability Tests
-- **Query Complexity**: Number of lines in queries for each pattern
-- **JOIN Count**: Complexity of table joins
-- **Business Logic Complexity**: Real-world query complexity assessment
+
 
 ## 📋 Response Example
 
@@ -222,7 +220,7 @@ curl -X POST http://localhost:3000/benchmark/maintainability
           "result_count": 10
         }
       },
-      "recommended_pattern": {
+      "normalized_flexible_pattern": {
         "simple_search": {
           "execution_time_ms": 0.26,
           "min_time_ms": 0.19,
@@ -243,42 +241,11 @@ curl -X POST http://localhost:3000/benchmark/maintainability
         }
       }
     },
-    "extensibility": {
-      "flat_table_ms": 94.0,
-      "eav_pattern_ms": 8431.0,
-      "recommended_pattern_ms": 9163.0
-    },
-    "maintainability": {
-      "flat_table": {
-        "simple_query_lines": 1,
-        "complex_query_lines": 8,
-        "join_count": 0,
-        "query_readability_score": 20.5,
-        "maintenance_difficulty_score": 33.4
-      },
-      "eav_pattern": {
-        "simple_query_lines": 6,
-        "complex_query_lines": 12,
-        "join_count": 3,
-        "query_readability_score": 1.0,
-        "maintenance_difficulty_score": 31.0
-      },
-      "recommended_pattern": {
-        "simple_query_lines": 4,
-        "complex_query_lines": 10,
-        "join_count": 2,
-        "query_readability_score": 18.0,
-        "maintenance_difficulty_score": 43.0
-      }
-    },
+
     "summary": {
       "best_performance_pattern": "eav_pattern",
-      "best_extensibility_pattern": "flat_table",
-      "best_maintainability_pattern": "flat_table",
-      "overall_recommendation": "We recommend EAV pattern. Extensibility is high, but performance needs attention.",
-      "performance_ranking": ["eav_pattern", "recommended_pattern", "flat_table"],
-      "extensibility_ranking": ["flat_table", "eav_pattern", "recommended_pattern"],
-      "maintainability_ranking": ["flat_table", "recommended_pattern", "eav_pattern"]
+      "overall_recommendation": "We recommend EAV pattern. It has good performance balance.",
+      "performance_ranking": ["eav_pattern", "normalized_flexible_pattern", "flat_table"]
     }
   }
 }
@@ -301,24 +268,16 @@ The complex business logic tests are implemented in `src/benchmark.rs` with real
 - Building performance scoring
 
 ### Changing Settings
-You can add or modify command line arguments in the `Args` struct in `src/main.rs`.
+You can add or modify command line arguments in the `Args` struct in `src/main.rs` or `src/benchmark_runner.rs`.
 
 ## 📊 Expected Results
 
 ### Performance Comparison
-1. **Flat Table**: Fast for simple searches and complex aggregations, but lacks extensibility
+1. **Flat Table**: Fast for simple searches and complex aggregations, but complex business logic may timeout
 2. **EAV Pattern**: Fast for simple searches but slow for complex business logic
-3. **Recommended Pattern**: Moderate performance with excellent extensibility and maintainability
-
-### Extensibility Comparison
-1. **Flat Table**: Fastest schema changes (94ms)
-2. **EAV Pattern**: Moderate speed for extension (8,431ms)
-3. **Recommended Pattern**: Slowest but most flexible (9,163ms)
-
-### Maintainability Comparison
-1. **Flat Table**: Highest maintainability score (20.5/25)
-2. **Recommended Pattern**: Good maintainability (18.0/25)
-3. **EAV Pattern**: Lowest maintainability (1.0/25)
+3. **Normalized Flexible Design**: Moderate performance with excellent business logic analysis
+4. **JSON Design**: Good for simple operations but slow for complex business logic
+5. **Partitioned Design**: Moderate performance, suitable for large-scale data
 
 ## 🎯 Recommendations
 
@@ -327,11 +286,11 @@ You can add or modify command line arguments in the `Args` struct in `src/main.r
 - Simple structure is sufficient
 
 ### Medium-scale Projects
-- Recommended pattern (normalized flexible design)
+- Normalized flexible design
 - Balanced performance and maintainability
 
 ### Large-scale Projects
-- Recommended pattern + appropriate index strategy
+- Normalized flexible design + appropriate index strategy
 - Consider partitioning
 - Utilize read-only replicas
 
@@ -351,7 +310,7 @@ While Flat Table design shows good benchmark results, it contradicts fundamental
 - **Maintainability Problems**: Frequent schema changes required
 - **Data Integrity**: Complex constraints and validation
 
-**Recommended Approach**: Use Recommended Pattern (normalized flexible design) for most projects, as it provides the best balance of performance, maintainability, and scalability.
+**Recommended Approach**: Use Normalized Flexible Design for most projects, as it provides the best balance of performance, maintainability, and scalability.
 
 ## 📁 File Structure
 
@@ -360,6 +319,7 @@ While Flat Table design shows good benchmark results, it contradicts fundamental
 ├── Cargo.toml                    # Rust project configuration
 ├── src/
 │   ├── main.rs                   # Main application with auto-setup endpoints
+│   ├── benchmark_runner.rs       # Single command benchmark runner
 │   ├── database.rs               # Database connection and setup
 │   ├── benchmark.rs              # Benchmark implementation with complex business logic
 │   └── models.rs                 # Data model definitions

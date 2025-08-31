@@ -101,8 +101,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health_check))
         .route("/benchmark", post(run_benchmark))
         .route("/benchmark/performance", post(run_performance_test))
-        .route("/benchmark/extensibility", post(run_extensibility_test))
-        .route("/benchmark/maintainability", post(run_maintainability_test))
+
         .route("/setup", post(setup_database))
         .with_state(state);
 
@@ -121,8 +120,7 @@ async fn root() -> &'static str {
     - GET  /health                    - Health check\n\
     - POST /benchmark                 - Run all benchmarks (auto_setup: true for automatic setup)\n\
     - POST /benchmark/performance     - Run performance tests (auto_setup: true for automatic setup)\n\
-    - POST /benchmark/extensibility   - Run extensibility tests\n\
-    - POST /benchmark/maintainability - Run maintainability tests\n\
+
     - POST /setup                     - Setup database tables and data\n\n\
     Example request:\n\
     {\n\
@@ -222,55 +220,7 @@ async fn run_performance_test(
     }
 }
 
-async fn run_extensibility_test(
-    State(state): State<AppState>,
-) -> Json<BenchmarkResponse> {
-    info!("🔧 Running extensibility tests...");
 
-    match state.benchmark.run_extensibility_tests().await {
-        Ok(results) => {
-            info!("✅ Extensibility tests completed");
-            Json(BenchmarkResponse {
-                success: true,
-                message: "Extensibility tests completed successfully".to_string(),
-                results: Some(serde_json::to_value(results).unwrap()),
-            })
-        }
-        Err(e) => {
-            warn!("Error occurred during extensibility test: {}", e);
-            Json(BenchmarkResponse {
-                success: false,
-                message: format!("Extensibility test failed: {}", e),
-                results: None,
-            })
-        }
-    }
-}
-
-async fn run_maintainability_test(
-    State(state): State<AppState>,
-) -> Json<BenchmarkResponse> {
-    info!("🔧 Running maintainability tests...");
-
-    match state.benchmark.run_maintainability_tests().await {
-        Ok(results) => {
-            info!("✅ Maintainability tests completed");
-            Json(BenchmarkResponse {
-                success: true,
-                message: "Maintainability tests completed successfully".to_string(),
-                results: Some(serde_json::to_value(results).unwrap()),
-            })
-        }
-        Err(e) => {
-            warn!("Error occurred during maintainability test: {}", e);
-            Json(BenchmarkResponse {
-                success: false,
-                message: format!("Maintainability test failed: {}", e),
-                results: None,
-            })
-        }
-    }
-}
 
 async fn setup_database(State(state): State<AppState>) -> Json<BenchmarkResponse> {
     info!("🗄️ Running database setup...");
